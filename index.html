@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<title>Test de Accesibilidad y Velocidad</title>
+<style>
+    body {
+        font-family: Arial, sans-serif;
+        background: #f5f5f5;
+        padding: 20px;
+    }
+    table {
+        width: 100%;
+        border-collapse: collapse;
+        margin-top: 20px;
+        background: white;
+    }
+    th, td {
+        padding: 10px;
+        border-bottom: 1px solid #ddd;
+        text-align: left;
+    }
+    th {
+        background: #eee;
+    }
+    .error {
+        color: red;
+        font-weight: bold;
+    }
+</style>
+</head>
+<body>
+
+<h2>Comprobador de URLs</h2>
+<p>Las páginas inaccesibles aparecerán al final como "web caída o bloqueada".</p>
+
+<button onclick="testAll()">Iniciar prueba</button>
+
+<table>
+    <thead>
+        <tr>
+            <th>URL</th>
+            <th>Estado</th>
+            <th>Tiempo</th>
+        </tr>
+    </thead>
+    <tbody id="results"></tbody>
+</table>
+
+<script>
+// ------------------------------------------------------------
+// Pega aquí TUS URLs dentro del array
+// Ejemplo:
+// const URLS = ["https://google.com", "https://example.com"];
+// ------------------------------------------------------------
+const URLS = [
+    // << PEGAR AQUÍ TUS URLs >>
+];
+
+// ------------------------------------------------------------
+// Función para testear una URL
+// ------------------------------------------------------------
+async function testURL(url) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 8000);
+
+    const start = performance.now();
+    try {
+        const response = await fetch(url, { method: "GET", mode: "no-cors", signal: controller.signal });
+        const end = performance.now();
+        clearTimeout(timeout);
+
+        return {
+            url,
+            ok: true,
+            statusText: "Accesible",
+            time: Math.round(end - start)
+        };
+
+    } catch (e) {
+        clearTimeout(timeout);
+        return {
+            url,
+            ok: false,
+            statusText: "web caída o bloqueada",
+            time: null
+        };
+    }
+}
+
+// ------------------------------------------------------------
+// Actualización EN TIEMPO REAL (fix aplicado)
+// ------------------------------------------------------------
+async function testAll() {
+    const tableBody = document.getElementById("results");
+    tableBody.innerHTML = "";
+
+    for (const url of URLS) {
+        const row = document.createElement("tr");
+        row.innerHTML = `
+            <td>${url}</td>
+            <td>Comprobando...</td>
+            <td>—</td>
+        `;
+        tableBody.appendChild(row);
+
+        // Permitir que el navegador pinte la fila antes del test
+        await new Promise(requestAnimationFrame);
+
+        const result = await testURL(url);
+
+        row.children[1].textContent = result.statusText;
+        if (!result.ok) row.children[1].classList.add("error");
+
+        row.children[2].textContent = result.time !== null ? result.time + " ms" : "—";
+
+        // Permitir repintado después del test
+        await new Promise(requestAnimationFrame);
+    }
+
+    sortTable();
+}
+
+// ------------------------------------------------------------
+// Ordenar resultados: rápidos arriba, bloqueados abajo
+// ------------------------------------------------------------
+function sortTable() {
+    const tbody = document.getElementById("results");
+    const rows = Array.from(tbody.querySelectorAll("tr"));
+
+    rows.sort((a, b) => {
+        const timeA = parseInt(a.children[2].textContent) || 999999;
+        const timeB = parseInt(b.children[2].textContent) || 999999;
+        return timeA - timeB;
+    });
+
+    rows.forEach(r => tbody.appendChild(r));
+}
+</script>
+
+</body>
+</html>
