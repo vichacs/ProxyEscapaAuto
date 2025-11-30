@@ -1,61 +1,62 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="es">
 <head>
-<meta charset="UTF-8">
-<title>Test de Accesibilidad y Velocidad</title>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>Auto Speed URL Checker — embebido v2</title>
 <style>
-    body {
-        font-family: Arial, sans-serif;
-        background: #f5f5f5;
-        padding: 20px;
-    }
-    table {
-        width: 100%;
-        border-collapse: collapse;
-        margin-top: 20px;
-        background: white;
-    }
-    th, td {
-        padding: 10px;
-        border-bottom: 1px solid #ddd;
-        text-align: left;
-    }
-    th {
-        background: #eee;
-    }
-    .error {
-        color: red;
-        font-weight: bold;
-    }
+  body{font-family:system-ui,Segoe UI,Roboto,Arial;max-width:1200px;margin:18px auto;padding:14px;}
+  h1{font-size:1.2rem;margin-bottom:6px}
+  .controls{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px}
+  textarea{width:100%;height:100px;font-family:monospace;margin-top:8px;}
+  table{width:100%;border-collapse:collapse;margin-top:12px}
+  th,td{border:1px solid #eee;padding:6px;text-align:left;font-size:0.9rem}
+  th{background:#f7f7f7}
+  .ok{color:green;font-weight:700}
+  .fail{color:#d00;font-weight:700}
+  .small{font-size:0.85rem;color:#666}
+  #progress{margin-top:8px}
+  a.urlLink{color:inherit;text-decoration:none}
+  a.urlLink:hover{text-decoration:underline}
+  footer{margin-top:14px;font-size:0.85rem;color:#666}
+  button{padding:6px 10px}
 </style>
 </head>
 <body>
+  <h1>Auto Speed URL Checker — embebido v2</h1>
+  <p class="small">
+    URLs incluidas en el código. No usa proxies. Comprueba desde la red del navegador (fetch no-cors + fallback con imagen).  
+    Las accesibles se ordenan por latencia (rápidas arriba). Las no accesibles aparecen al final como <strong>web caída o bloqueada</strong>.
+  </p>
 
-<h2>Comprobador de URLs</h2>
-<p>Las páginas inaccesibles aparecerán al final como "web caída o bloqueada".</p>
+  <div class="controls">
+    <label class="small">Concurrencia: <input id="concurrency" type="number" value="10" min="1" max="60" style="width:72px"></label>
+    <label class="small">Timeout (ms): <input id="timeout" type="number" value="10000" min="1000" step="500" style="width:100px"></label>
+    <button id="startBtn">Iniciar ahora</button>
+    <button id="stopBtn" disabled>Detener</button>
+    <button id="exportBtn" disabled>Exportar CSV</button>
+    <button id="reorderBtn">Reordenar (rápidas arriba)</button>
+  </div>
 
-<button onclick="testAll()">Iniciar prueba</button>
+  <div id="progress" class="small">Estado: esperando…</div>
 
-<table>
+  <table id="results" aria-live="polite">
     <thead>
-        <tr>
-            <th>URL</th>
-            <th>Estado</th>
-            <th>Tiempo</th>
-        </tr>
+      <tr>
+        <th>#</th>
+        <th>URL</th>
+        <th>Directo</th>
+        <th>Latencia (ms)</th>
+        <th>Resultado</th>
+      </tr>
     </thead>
-    <tbody id="results"></tbody>
-</table>
+    <tbody></tbody>
+  </table>
 
 <script>
-// ------------------------------------------------------------
-// Pega aquí TUS URLs dentro del array
-// Ejemplo:
-// const URLS = ["https://google.com", "https://example.com"];
-// ------------------------------------------------------------
+/* ---------- LISTA DE URLS embebida ---------- */
 const URLS = [
-    // << PEGAR AQUÍ TUS URLs >>
-    "https://truealgebra.k22.su/",
+"https://truealgebra.k22.su/",
 "https://nirdogepx.developer.li/",
 "https://nirbytesp.developer.li/",
 "https://dogebynirb.winkel.com.ar/",
@@ -155,88 +156,216 @@ const URLS = [
 "https://example.myclarevision.com/",
 "https://learn.myclarevision.com/"
 ];
+/* ----------------------------------------------- */
 
-// ------------------------------------------------------------
-// Función para testear una URL
-// ------------------------------------------------------------
-async function testURL(url) {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 8000);
+const tbody = document.querySelector('#results tbody');
+const progressEl = document.getElementById('progress');
+const startBtn = document.getElementById('startBtn');
+const stopBtn = document.getElementById('stopBtn');
+const exportBtn = document.getElementById('exportBtn');
+const reorderBtn = document.getElementById('reorderBtn');
+const concurrencyInput = document.getElementById('concurrency');
+const timeoutInput = document.getElementById('timeout');
 
-    const start = performance.now();
-    try {
-        const response = await fetch(url, { method: "GET", mode: "no-cors", signal: controller.signal });
-        const end = performance.now();
-        clearTimeout(timeout);
+let stopFlag = false;
+let results = []; // objects: {url, ok, time, method}
+let nextIndex = 0;
+let activeWorkers = 0;
 
-        return {
-            url,
-            ok: true,
-            statusText: "Accesible",
-            time: Math.round(end - start)
-        };
+function withTimeout(promise, ms){
+  return new Promise((resolve, reject)=>{
+    const id = setTimeout(()=>reject(new Error('timeout')), ms);
+    promise.then(v=>{ clearTimeout(id); resolve(v); }).catch(e=>{ clearTimeout(id); reject(e); });
+  });
+}
 
-    } catch (e) {
-        clearTimeout(timeout);
-        return {
-            url,
-            ok: false,
-            statusText: "web caída o bloqueada",
-            time: null
-        };
+async function probeDirect(url, timeoutMs){
+  const t0 = performance.now();
+  try{
+    await withTimeout(fetch(url, { method:'GET', mode:'no-cors' }), timeoutMs);
+    const t1 = performance.now();
+    return { ok:true, time: Math.round(t1 - t0), method: 'direct' };
+  }catch(e){
+    return { ok:false, time:null, method: 'direct-fail' };
+  }
+}
+
+function probeImage(url, timeoutMs){
+  return new Promise(resolve=>{
+    const t0 = performance.now();
+    let done=false;
+    const img = new Image();
+    const id = setTimeout(()=>{ if(!done){ done=true; resolve({ ok:false, time:null, method:'img-timeout' }); } }, timeoutMs);
+    img.onload = ()=>{ if(!done){ done=true; clearTimeout(id); resolve({ ok:true, time: Math.round(performance.now()-t0), method:'image' }); } };
+    img.onerror = ()=>{ if(!done){ done=true; clearTimeout(id); resolve({ ok:false, time:null, method:'img-error' }); } };
+    try{ img.src = url + (url.includes('?') ? '&' : '?') + '_t=' + Date.now(); } catch(e){ if(!done){ done=true; clearTimeout(id); resolve({ ok:false, time:null, method:'img-exc' }); } }
+  });
+}
+
+async function probeUrl(url, timeoutMs){
+  const direct = await probeDirect(url, timeoutMs);
+  if(direct.ok) return direct;
+  const image = await probeImage(url, timeoutMs);
+  if(image.ok) return image;
+  return { ok:false, time:null, method:'none' };
+}
+
+function createPlaceholderRow(i, url){
+  const tr = document.createElement('tr');
+  tr.dataset.index = i;
+  tr.innerHTML = `
+    <td>${i+1}</td>
+    <td style="word-break:break-all"><a class="urlLink" href="${url}" target="_blank" rel="noopener noreferrer">${url}</a></td>
+    <td class="direct small">—</td>
+    <td class="lat small">—</td>
+    <td class="res small">comprobando...</td>
+  `;
+  return tr;
+}
+
+function updateRowWithResult(tr, rec){
+  tr.querySelector('.direct').textContent = rec.ok ? 'OK' : 'NO';
+  tr.querySelector('.lat').textContent = rec.time !== null ? rec.time : '-';
+  tr.querySelector('.res').textContent = rec.ok ? 'ACCESIBLE' : 'web caída o bloqueada';
+  if(rec.ok){
+    tr.querySelector('.direct').className = 'direct ok';
+    tr.querySelector('.res').className = 'res ok';
+  } else {
+    tr.querySelector('.direct').className = 'direct fail';
+    tr.querySelector('.res').className = 'res fail';
+  }
+}
+
+async function workerFun(timeoutMs){
+  activeWorkers++;
+  while(!stopFlag){
+    const i = nextIndex++;
+    if(i >= URLS.length) break;
+    const url = URLS[i];
+    // create placeholder row and append
+    const tr = createPlaceholderRow(i, url);
+    tbody.appendChild(tr);
+    // allow browser to paint the placeholder
+    await new Promise(requestAnimationFrame);
+
+    // probe
+    let rec;
+    try{
+      rec = await probeUrl(url, timeoutMs);
+    }catch(e){
+      rec = { ok:false, time:null, method:'error' };
     }
+    rec.url = url;
+
+    // store result and update row
+    results.push(rec);
+    updateRowWithResult(tr, rec);
+
+    // let browser repaint with the result
+    await new Promise(requestAnimationFrame);
+  }
+  activeWorkers--;
 }
 
-// ------------------------------------------------------------
-// Actualización EN TIEMPO REAL (fix aplicado)
-// ------------------------------------------------------------
-async function testAll() {
-    const tableBody = document.getElementById("results");
-    tableBody.innerHTML = "";
+async function runAll(){
+  // reset
+  stopFlag = false;
+  nextIndex = 0;
+  results = [];
+  tbody.innerHTML = '';
+  exportBtn.disabled = true;
+  startBtn.disabled = true;
+  stopBtn.disabled = false;
 
-    for (const url of URLS) {
-        const row = document.createElement("tr");
-        row.innerHTML = `
-            <td>${url}</td>
-            <td>Comprobando...</td>
-            <td>—</td>
-        `;
-        tableBody.appendChild(row);
+  const concurrency = Math.min(60, Math.max(1, Number(concurrencyInput.value) || 10));
+  const timeoutMs = Math.max(1000, Number(timeoutInput.value) || 10000);
 
-        // Permitir que el navegador pinte la fila antes del test
-        await new Promise(requestAnimationFrame);
+  progressEl.textContent = `Iniciando comprobación de ${URLS.length} URLs — concurrencia ${concurrency}, timeout ${timeoutMs} ms`;
 
-        const result = await testURL(url);
+  // start workers
+  const workers = [];
+  for(let w=0; w<concurrency; w++){
+    workers.push(workerFun(timeoutMs));
+  }
 
-        row.children[1].textContent = result.statusText;
-        if (!result.ok) row.children[1].classList.add("error");
+  // wait for all workers to finish
+  await Promise.all(workers);
 
-        row.children[2].textContent = result.time !== null ? result.time + " ms" : "—";
+  // final sort: accesibles por tiempo asc, luego no accesibles
+  results.sort((a,b)=>{
+    if(a.ok && b.ok) return a.time - b.time;
+    if(a.ok && !b.ok) return -1;
+    if(!a.ok && b.ok) return 1;
+    return 0;
+  });
 
-        // Permitir repintado después del test
-        await new Promise(requestAnimationFrame);
-    }
+  // re-render sorted table
+  tbody.innerHTML = '';
+  results.forEach((r,i)=>{
+    const tr = document.createElement('tr');
+    tr.innerHTML = `
+      <td>${i+1}</td>
+      <td style="word-break:break-all"><a class="urlLink" href="${r.url}" target="_blank" rel="noopener noreferrer">${r.url}</a></td>
+      <td class="${r.ok? 'ok' : 'fail'}">${r.ok? 'OK' : 'NO'}</td>
+      <td>${r.time !== null ? r.time : '-'}</td>
+      <td class="${r.ok? 'ok' : 'fail'}">${r.ok? 'ACCESIBLE' : 'web caída o bloqueada'}</td>
+    `;
+    tbody.appendChild(tr);
+  });
 
-    sortTable();
+  progressEl.textContent = `Finalizado: ${results.length} URLs comprobadas. (rápidas arriba, caídas/bloqueadas abajo)`;
+  startBtn.disabled = false;
+  stopBtn.disabled = true;
+  exportBtn.disabled = results.length > 0;
+  window._lastResults = results;
 }
 
-// ------------------------------------------------------------
-// Ordenar resultados: rápidos arriba, bloqueados abajo
-// ------------------------------------------------------------
-function sortTable() {
-    const tbody = document.getElementById("results");
-    const rows = Array.from(tbody.querySelectorAll("tr"));
+startBtn.addEventListener('click', ()=>{ runAll().catch(e=>{ console.error(e); alert('Error: '+e); }); });
+stopBtn.addEventListener('click', ()=>{ stopFlag = true; progressEl.textContent = 'Parando...'; });
+reorderBtn.addEventListener('click', ()=>{
+  // reorder current results in memory (if any) and re-render
+  const arr = (window._lastResults || results).slice();
+  arr.sort((a,b)=>{
+    if(a.ok && b.ok) return a.time - b.time;
+    if(a.ok && !b.ok) return -1;
+    if(!a.ok && b.ok) return 1;
+    return 0;
+  });
+  tbody.innerHTML = '';
+  arr.forEach((r,i)=>{
+    const tr = document.createElement('tr');
+    tr.innerHTML = `
+      <td>${i+1}</td>
+      <td style="word-break:break-all"><a class="urlLink" href="${r.url}" target="_blank" rel="noopener noreferrer">${r.url}</a></td>
+      <td class="${r.ok? 'ok' : 'fail'}">${r.ok? 'OK' : 'NO'}</td>
+      <td>${r.time !== null ? r.time : '-'}</td>
+      <td class="${r.ok? 'ok' : 'fail'}">${r.ok? 'ACCESIBLE' : 'web caída o bloqueada'}</td>
+    `;
+    tbody.appendChild(tr);
+  });
+  window._lastResults = arr;
+});
 
-    rows.sort((a, b) => {
-        const timeA = parseInt(a.children[2].textContent) || 999999;
-        const timeB = parseInt(b.children[2].textContent) || 999999;
-        return timeA - timeB;
-    });
+exportBtn.addEventListener('click', ()=>{
+  const res = window._lastResults || results;
+  if(!res || !res.length){ alert('No hay resultados para exportar'); return; }
+  const rows = [['url','ok','time_ms','result']];
+  res.forEach(r => rows.push([r.url, r.ok?1:0, r.time||'', r.ok? 'ACCESIBLE' : 'web caída o bloqueada']));
+  const csv = rows.map(r => r.map(c => `"${String(c).replace(/"/g,'""')}"`).join(',')).join('\r\n');
+  const blob = new Blob([csv], {type:'text/csv'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'results_embebido_v2.csv';
+  a.click();
+  URL.revokeObjectURL(a.href);
+});
 
-    rows.forEach(r => tbody.appendChild(r));
-}
+// Auto-start on load
+document.addEventListener('DOMContentLoaded', ()=>{ setTimeout(()=>startBtn.click(), 300); });
 </script>
 
+<footer class="small">
+  <p>Notas: este script prueba accesibilidad desde el navegador (tu red). No obtiene códigos HTTP reales por CORS; considera "accesible" si la conexión se establece (o si carga como imagen). "web caída o bloqueada" significa que ni la petición ni la carga de imagen funcionaron desde esta Wi-Fi.</p>
+</footer>
 </body>
 </html>
-
